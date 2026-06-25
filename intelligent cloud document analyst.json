@@ -1,0 +1,768 @@
+{
+  "name": "intelligent cloud document analyst",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "1VYf5vX21aC9CKLz2UUVFuKTeGbryK3hB",
+          "mode": "list",
+          "cachedResultName": "incomig_docs",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/1VYf5vX21aC9CKLz2UUVFuKTeGbryK3hB"
+        },
+        "event": "fileCreated",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        -240,
+        -16
+      ],
+      "id": "f0d72c18-01de-4307-873d-3cf2dca7cc36",
+      "name": "Google Drive Trigger",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "kqahKrJptc7deALT",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{$json.id}}",
+          "mode": "id"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        176,
+        -16
+      ],
+      "id": "b820b369-985f-4c66-8eb8-535ebaf26f3a",
+      "name": "Download file",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "kqahKrJptc7deALT",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\n\nconst prompt = `\nYou are a business document intelligence assistant.\n\nAnalyze the following business document text and return ONLY a valid JSON object.\nDo not include markdown, explanations, comments, or text outside the JSON.\n\nThe JSON must include exactly these fields:\n\n{\n  \"summary\": \"2-3 sentence summary of the document\",\n  \"classification\": \"one of: [invoice, contract, purchase_order, vendor_agreement, business_report, other]\",\n  \"sentiment\": \"one of: [positive, neutral, negative]\",\n  \"entities\": {\n    \"people\": [\"list of person names\"],\n    \"organizations\": [\"list of organization names\"],\n    \"dates\": [\"list of dates mentioned\"],\n    \"amounts\": [\"list of monetary amounts\"]\n  },\n  \"action_items\": [\"list of recommended business actions\"],\n  \"confidence_score\": 0.0\n}\n\nBusiness document text:\n${item.extracted_text}\n`;\n\nreturn [\n  {\n    json: {\n      ...item,\n      prompt\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        -16
+      ],
+      "id": "f2c52e4c-3945-43e5-9603-23f838f38d95",
+      "name": "Build Gemini Prompt"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"contents\": [\n    {\n      \"parts\": [\n        {\n          \"text\": \"{{ $json.prompt.replace(/\\\\/g, '\\\\\\\\').replace(/\\\"/g, '\\\\\\\"').replace(/\\n/g, '\\\\n').replace(/\\r/g, '\\\\r') }}\"\n        }\n      ]\n    }\n  ],\n  \"generationConfig\": {\n    \"temperature\": 0.2,\n    \"responseMimeType\": \"application/json\"\n  }\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1008,
+        -16
+      ],
+      "id": "3426e773-b174-4b3d-bd2a-4d7e44fcc1a7",
+      "name": "Gemini Analysis",
+      "retryOnFail": true,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "ErcRHUGm1g7Fk4oN",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\n\n// Gemini response text is usually here:\nlet rawText = item.candidates?.[0]?.content?.parts?.[0]?.text;\n\nif (!rawText) {\n  throw new Error(\"Gemini response text was not found\");\n}\n\n// Clean possible markdown formatting if Gemini returned ```json ... ```\nrawText = rawText\n  .replace(/```json/g, \"\")\n  .replace(/```/g, \"\")\n  .trim();\n\nlet parsed;\n\ntry {\n  parsed = JSON.parse(rawText);\n} catch (error) {\n  throw new Error(\"Failed to parse Gemini JSON: \" + error.message + \"\\nRaw text: \" + rawText);\n}\n\nreturn [\n  {\n    json: {\n      filename: $('Build Gemini Prompt').item.json.filename,\n      file_type: $('Build Gemini Prompt').item.json.file_type,\n      extracted_text: $('Build Gemini Prompt').item.json.extracted_text,\n\n      summary: parsed.summary || \"\",\n      classification: parsed.classification || \"other\",\n      sentiment: parsed.sentiment || \"neutral\",\n      entities: parsed.entities || {\n        people: [],\n        organizations: [],\n        dates: [],\n        amounts: []\n      },\n      action_items: parsed.action_items || [],\n      confidence_score: parsed.confidence_score || 0\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        -16
+      ],
+      "id": "ca0c98ed-d523-4760-b7d0-c1c50448897b",
+      "name": "Parse Gemini JSON"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/enrich",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"summary\": \"{{ $json.summary }}\",\n  \"classification\": \"{{ $json.classification }}\",\n  \"sentiment\": \"{{ $json.sentiment }}\",\n  \"entities\": {{ JSON.stringify($json.entities) }},\n  \"action_items\": {{ JSON.stringify($json.action_items) }},\n  \"confidence_score\": {{ $json.confidence_score }}\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1392,
+        -16
+      ],
+      "id": "6cfdbfaa-cb71-4e34-aa90-ed1bdff6c94a",
+      "name": "Metadata Enrichment",
+      "retryOnFail": true,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "const gemini = $('Parse Gemini JSON').item.json;\nconst metadata = $input.first().json;\n\nconst actionItems = Array.isArray(gemini.action_items)\n  ? gemini.action_items.join(', ')\n  : String(gemini.action_items || '');\n\nconst summary = gemini.summary || '';\n\nreturn [\n  {\n    json: {\n      document_id: metadata.document_id,\n      filename: gemini.filename,\n      file_type: gemini.file_type,\n      processed_at: metadata.processed_at,\n\n      classification: gemini.classification,\n      department: metadata.department,\n      sentiment: gemini.sentiment,\n      confidence_score: metadata.adjusted_confidence_score || gemini.confidence_score,\n\n      summary: summary.length > 500 ? summary.substring(0, 500) : summary,\n      routing_tag: metadata.routing_tag,\n      sensitivity: metadata.sensitivity,\n      action_items: actionItems,\n\n      entities: gemini.entities,\n      extracted_text: gemini.extracted_text\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        -16
+      ],
+      "id": "386ba83c-fa47-4f35-bbbd-f807b993a5a4",
+      "name": "Merge Results"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1NH7bm0FS6XgZ73-opg2z_7J8DaWq1SjnRwg9StZEvTY",
+          "mode": "list",
+          "cachedResultName": "Business Document Analyst Results",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1NH7bm0FS6XgZ73-opg2z_7J8DaWq1SjnRwg9StZEvTY/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "גיליון1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1NH7bm0FS6XgZ73-opg2z_7J8DaWq1SjnRwg9StZEvTY/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "document_id": "={{$json.document_id}}",
+            "filename": "={{$json.filename}}",
+            "file_type": "={{$json.file_type}}",
+            "processed_at": "={{$json.processed_at}}",
+            "classification": "={{$json.classification}}",
+            "department": "={{$json.department}}",
+            "sentiment": "={{$json.sentiment}}",
+            "confidence_score": "={{$json.confidence_score}}",
+            "summary": "={{$json.summary}}",
+            "routing_tag": "={{$json.routing_tag}}",
+            "sensitivity": "={{$json.sensitivity}}",
+            "action_items": "={{$json.action_items}}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "document_id",
+              "displayName": "document_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "filename",
+              "displayName": "filename",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "file_type",
+              "displayName": "file_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "processed_at",
+              "displayName": "processed_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "classification",
+              "displayName": "classification",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "department",
+              "displayName": "department",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sentiment",
+              "displayName": "sentiment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence_score",
+              "displayName": "confidence_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "routing_tag",
+              "displayName": "routing_tag",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sensitivity",
+              "displayName": "sensitivity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "action_items",
+              "displayName": "action_items",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        -16
+      ],
+      "id": "bd4a2ac6-149f-4792-9d51-e2b7927362f5",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "aUKPUcLpG15D1u2Q",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $('Build Google Sheets Row Link').item.json;\n\nconst safeFileName = item.filename\n  .replace(/\\.[^/.]+$/, '')\n  .replace(/[^a-zA-Z0-9_-]/g, '_');\n\nconst outputFileName = `${safeFileName}_analysis_report.md`;\n\nconst report = `# Business Document Analysis Report\n\n## Document Information\n\n**Document ID:** ${item.document_id}  \n**File Name:** ${item.filename}  \n**File Type:** ${item.file_type}  \n**Processed At:** ${item.processed_at}  \n\n## AI Analysis\n\n**Classification:** ${item.classification}  \n**Department:** ${item.department}  \n**Sentiment:** ${item.sentiment}  \n**Confidence Score:** ${item.confidence_score}  \n\n## Summary\n\n${item.summary}\n\n## Routing and Sensitivity\n\n**Sensitivity:** ${item.sensitivity}  \n**Routing Tag:** ${item.routing_tag}  \n\n## Action Items\n\n${item.action_items}\n\n## Extracted Entities\n\n\\`\\`\\`json\n${JSON.stringify(item.entities, null, 2)}\n\\`\\`\\`\n\n---\nGenerated automatically by n8n + Gemini Business Document Analyst.\n`;\n\nreturn [\n  {\n    json: {\n      ...item,\n      output_file_name: outputFileName,\n      output_report: report\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        -16
+      ],
+      "id": "5138c4fc-6741-462d-b231-385c04c9c9cd",
+      "name": "Build Output Report"
+    },
+    {
+      "parameters": {
+        "name": "={{ $json.output_file_name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "1qMYwiKSsun5rnTrGBrkYdl_PCYH-Q11-",
+          "mode": "list",
+          "cachedResultName": "output_docs",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/1qMYwiKSsun5rnTrGBrkYdl_PCYH-Q11-"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2640,
+        -16
+      ],
+      "id": "598e4e37-9213-4fa6-8b7a-97b7ff5f6583",
+      "name": "Upload Output Report",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "kqahKrJptc7deALT",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\n\nconst buffer = Buffer.from(item.output_report, 'utf-8');\n\nconst binaryData = await this.helpers.prepareBinaryData(\n  buffer,\n  item.output_file_name,\n  'text/markdown'\n);\n\nreturn [\n  {\n    json: {\n      ...item\n    },\n    binary: {\n      data: binaryData\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2432,
+        -16
+      ],
+      "id": "1aab7596-cc1e-49fc-bf16-206044c8d59f",
+      "name": "Convert Report to Binary"
+    },
+    {
+      "parameters": {
+        "sendTo": "arielsaadon1446@gmail.com",
+        "subject": "=[{{ $('Merge Results').item.json.classification }}] New document processed: {{ $('Merge Results').item.json.filename }}",
+        "message": "=<h2>Document Processed</h2>\n\n<p><b>File:</b> {{ $('Build Google Sheets Row Link').item.json.filename }}</p>\n<p><b>Document ID:</b> {{ $('Build Google Sheets Row Link').item.json.document_id }}</p>\n<p><b>Processed At:</b> {{ $('Build Google Sheets Row Link').item.json.processed_at }}</p>\n\n<h3>AI Analysis</h3>\n<p><b>Classification:</b> {{ $('Build Google Sheets Row Link').item.json.classification }}</p>\n<p><b>Department:</b> {{ $('Build Google Sheets Row Link').item.json.department }}</p>\n<p><b>Sentiment:</b> {{ $('Build Google Sheets Row Link').item.json.sentiment }}</p>\n<p><b>Confidence:</b> {{ $('Build Google Sheets Row Link').item.json.confidence_score }}</p>\n\n<h3>Routing and Sensitivity</h3>\n<p><b>Sensitivity:</b> {{ $('Build Google Sheets Row Link').item.json.sensitivity }}</p>\n<p><b>Routing Tag:</b> {{ $('Build Google Sheets Row Link').item.json.routing_tag }}</p>\n\n<h3>Summary</h3>\n<p>{{ $('Build Google Sheets Row Link').item.json.summary }}</p>\n\n<h3>Action Items</h3>\n<p>{{ $('Build Google Sheets Row Link').item.json.action_items }}</p>\n\n<h3>Google Sheets Result</h3>\n<p>\n  <b>Result Row:</b>\n  <a href=\"{{ $('Build Google Sheets Row Link').item.json.sheet_row_link }}\">Open result row in Google Sheets</a>\n</p>\n\n<hr>\n<p><i>Sent automatically by n8n + Gemini Business Document Analyst</i></p>\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2848,
+        -16
+      ],
+      "id": "7db71f67-2a43-43b3-b679-767ab4b62376",
+      "name": "Send Email Notification",
+      "webhookId": "19c222e1-7997-45bc-a128-f419671ccfcf",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "ExkCpwxq6Q7mtKut",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const mergeData = $('Merge Results').item.json;\nconst sheetOutput = $input.first().json;\n\n// Replace this with your real Google Sheet ID\nconst spreadsheetId = '1NH7bm0FS6XgZ73-opg2z_7J8DaWq1SjnRwg9StZEvTY';\n\n// Usually Sheet1 has gid=0.\n// If your sheet tab has a different gid, replace 0 with the correct gid.\nconst sheetGid = '0';\n\n// Try to detect the row number returned by Google Sheets node\nconst rowNumber =\n  sheetOutput.row_number ||\n  sheetOutput.rowNumber ||\n  sheetOutput.__rowNumber ||\n  sheetOutput.row ||\n  null;\n\nlet sheetRowLink;\n\nif (rowNumber) {\n  sheetRowLink = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${sheetGid}&range=A${rowNumber}:L${rowNumber}`;\n} else {\n  // Fallback: link to the sheet if row number is not returned\n  sheetRowLink = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${sheetGid}`;\n}\n\nreturn [\n  {\n    json: {\n      ...mergeData,\n      sheet_row_number: rowNumber,\n      sheet_row_link: sheetRowLink\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        -16
+      ],
+      "id": "e6d80c03-8e82-48aa-8cfc-04a06cc11286",
+      "name": "Build Google Sheets Row Link"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8000/extract",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        384,
+        -16
+      ],
+      "id": "5b5f7ac4-01a9-4d62-aae0-9bc48a324674",
+      "name": "Extract Text API"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "9aee48ed-2b92-4b23-9cd5-f02a687ae6e2",
+              "leftValue": "={{$json.fileExtension}}",
+              "rightValue": "^(txt|pdf|docx)$",
+              "operator": {
+                "type": "string",
+                "operation": "regex"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -32,
+        -16
+      ],
+      "id": "c351cf53-ba7f-43cb-b4c5-2d93057e6b0a",
+      "name": "IF Supported File Type"
+    },
+    {
+      "parameters": {
+        "sendTo": "arielsaadon1446@gmail.com",
+        "subject": "Unsupported File",
+        "message": "The document attached is not supported, please attach pdf/txt/docx file.",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        176,
+        160
+      ],
+      "id": "68044b29-d4c7-424a-83a7-d41406d8887c",
+      "name": "unsupported file message",
+      "webhookId": "aaa7d63c-f5c3-48ba-be8a-3ea76b5977db",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "ExkCpwxq6Q7mtKut",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ae225a9a-5a6b-4058-a9bf-01317a5680d1",
+              "leftValue": "={{$json.extracted_text}}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        592,
+        -16
+      ],
+      "id": "168ef776-f33e-4c58-a5df-4d97a2c6f27c",
+      "name": "IF Text Extracted"
+    },
+    {
+      "parameters": {
+        "sendTo": "arielsaadon1446@gmail.com",
+        "subject": "Document extraction failed",
+        "message": "Document extraction failed or returned empty text",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        800,
+        160
+      ],
+      "id": "33199fca-8a43-4218-8d67-16faf6b5155a",
+      "name": "Document extraction failed",
+      "webhookId": "e72f35a0-1196-40c5-aa12-dced0e57c616",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "ExkCpwxq6Q7mtKut",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Google Drive Trigger": {
+      "main": [
+        [
+          {
+            "node": "IF Supported File Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download file": {
+      "main": [
+        [
+          {
+            "node": "Extract Text API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gemini Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Analysis": {
+      "main": [
+        [
+          {
+            "node": "Parse Gemini JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Gemini JSON": {
+      "main": [
+        [
+          {
+            "node": "Metadata Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Metadata Enrichment": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row in sheet": {
+      "main": [
+        [
+          {
+            "node": "Build Google Sheets Row Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Output Report": {
+      "main": [
+        [
+          {
+            "node": "Convert Report to Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Output Report": {
+      "main": [
+        [
+          {
+            "node": "Send Email Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Report to Binary": {
+      "main": [
+        [
+          {
+            "node": "Upload Output Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Google Sheets Row Link": {
+      "main": [
+        [
+          {
+            "node": "Build Output Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text API": {
+      "main": [
+        [
+          {
+            "node": "IF Text Extracted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Supported File Type": {
+      "main": [
+        [
+          {
+            "node": "Download file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "unsupported file message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Text Extracted": {
+      "main": [
+        [
+          {
+            "node": "Build Gemini Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Document extraction failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "U5PkC52a5UbBZ4DB",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "11d3d494-6549-4932-99e9-dfe523baee0c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "2ebf522da9b83f56b43caf5dbad36b1e590b151043fd0de7efc6eab913a6e9f1"
+  },
+  "nodeGroups": [],
+  "id": "h4BujbfGluK4q8GT",
+  "tags": []
+}

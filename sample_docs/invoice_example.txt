@@ -1,0 +1,13 @@
+Invoice Number: INV-2025-1042
+
+Vendor: CloudTech Solutions Ltd.
+Client: Ariel Software Services
+
+Date: 2025-05-12
+Amount Due: $4,850
+
+This invoice is issued for cloud consulting services, API integration work, and automation workflow setup completed during April 2025.
+
+Payment is due within 30 days. Please transfer the payment to the vendor bank account listed in the original agreement.
+
+Recommended action: Review the invoice details, approve the amount, and forward it to the finance department for payment processing.
